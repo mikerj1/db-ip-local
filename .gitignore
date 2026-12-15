@@ -2,3 +2,4 @@
 /data/
 /dbip-refresh
 .claude/settings.local.json
+/dbip-api

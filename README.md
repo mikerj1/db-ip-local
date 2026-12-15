@@ -31,7 +31,7 @@ go build -o dbip-refresh .
 
 | object | purpose |
 |---|---|
-| `dbip.network(network cidr, location_id int)` | one row per MMDB network, GiST index on `network` |
+| `dbip.network(network cidr, location_id int)` | one row per MMDB network, SP-GiST index on `network` |
 | `dbip.location(id, continent_*, country_*, stateprov_code, stateprov, district, city, postal_code, latitude, longitude, time_zone, weather_code, isp, organization, asn, as_organization, connection_type, user_type, is_anycast, raw jsonb)` | flattened fields. `raw` holds the full record, with names in English only |
 | `dbip.lookup_v` | the two tables joined |
 | `dbip.lookup(ip inet)` | returns the matching row from `lookup_v` |
@@ -52,9 +52,50 @@ These are read from `.env` (copy [`.env.example`](.env.example)). A real environ
 | `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PW` | required (password may be empty). The user needs `CREATEDB` the first time, unless the database already exists and the user owns it |
 | `POSTGRES_HOST`, `POSTGRES_PORT` | optional, default `127.0.0.1`, `5432` |
 | `DBIP_READER_ROLE` | required. An existing role that is granted read access on every refresh |
-| `DBIP_ALLOWED_EGRESS` | required. Comma-separated CIDRs the download may run from without asking, e.g. `203.0.113.0/24,2001:db8::/32`. Set it to `any` to turn the guard off |
+| `DBIP_READER_PW` | the reader role's password. Only the lookup API's installer uses it |
+| `DBIP_API_LISTEN` | optional, default `0.0.0.0:13000`. Where the lookup API listens |
+| `DBIP_ALLOWED_EGRESS` | required. Comma-separated CIDRs the download may run from without asking, e.g. `198.51.100.0/24,2001:db8::/32`. Set it to `any` to turn the guard off |
 
 ## Disk
 
 The download is about 1.3 GB, and the extracted MMDB is the same size or more. While the new copy loads, the
 old copy is still live, so the database briefly holds two copies.
+
+## Lookup API (`dbip-api`)
+
+A small HTTP service on port 13000 that answers lookups from the `dbip` schema. It logs in as the read-only
+reader role, so scripts that call it need no database login.
+
+> **Private networks and private use only.** The API has no key or any other authentication, and by default it
+> listens on every interface (`0.0.0.0`), so anyone who can reach the port can query it. Run it only on a
+> trusted private network and never expose it to the internet. DB-IP data is licensed for use by the purchaser
+> only; serving lookups to third parties is outside that license.
+
+| request | answer |
+|---|---|
+| `GET /{ip}` | one object: the api.db-ip.com/v2-style fields, plus `network`, `connectionType` and the full `raw` MMDB record. `404` if no network matches, `400` if the IP is invalid |
+| `POST /` with a JSON array of IPs (up to 10,000) | an array in the same order. Entries for bad or unknown IPs carry an `error` field |
+| `GET /healthz` | the loaded release and a test lookup |
+| `GET /` | usage help: endpoints with ready-to-run `curl` examples, every response field, errors, limits and the private-use notice. JSON, or an HTML page when opened in a browser |
+| `GET /openapi.json` | OpenAPI 3.1 description, for Swagger UI, Postman and similar tools |
+
+Add `?pretty` to any request for indented JSON. The database has no AS handle, currency, language or threat
+fields, so `asName` is the AS organization name.
+
+To install it, set `DBIP_READER_PW` (and optionally `DBIP_API_LISTEN`) in `.env`, then run:
+
+```bash
+deploy/install-api.sh               # checks the reader login, builds, installs with sudo, starts, checks /healthz
+curl -s localhost:13000/8.8.8.8?pretty
+deploy/install-api.sh --uninstall   # removes it again
+```
+
+The installer copies only the connection settings and the reader password into `/etc/dbip-api.env` (root,
+mode 600), and installs `/usr/local/bin/dbip-api` and the `dbip-api` systemd unit. Re-run it to upgrade or to
+apply changed settings.
+
+After a refresh the service serves the new release right away; it needs no restart.
+
+`scripts/dbiplookup` (full JSON), `scripts/dbip` (one-line summary) and `scripts/dbiptable` (markdown table)
+call the API. They take IPs as arguments or, with `-`, pull them out of text on stdin. Before use, set
+`DBIP_API_URL` in the settings block at the top of `scripts/dbiplookup` (or in the environment).

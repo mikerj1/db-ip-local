@@ -1,0 +1,34 @@
+# dbip-api has no API key or other authentication: anyone who can reach the port
+# can query it. Run it only on a private network, for private use; do not expose
+# it to the internet. DB-IP data is licensed for use by the purchaser only.
+[Unit]
+Description=DB-IP local lookup API
+After=network-online.target postgresql.service pgbouncer.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dbip-api
+EnvironmentFile=/etc/dbip-api.env
+DynamicUser=yes
+Restart=on-failure
+RestartSec=2
+
+# Hardening: the service only needs to talk to Postgres and listen on its port.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

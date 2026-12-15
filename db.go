@@ -288,7 +288,8 @@ func loadMMDB(ctx context.Context, cfg config, conn *pgx.Conn, path string) (loa
 func postLoad(ctx context.Context, conn *pgx.Conn, started time.Time) error {
 	stmts := []string{
 		`ALTER TABLE dbip_staging.location ADD PRIMARY KEY (id)`,
-		`CREATE INDEX network_gist ON dbip_staging.network USING gist (network inet_ops)`,
+		// SP-GiST: ~1000x fewer page reads than GiST for network >>= ip lookups.
+		`CREATE INDEX network_spgist ON dbip_staging.network USING spgist (network inet_ops)`,
 		`ALTER TABLE dbip_staging.network ADD CONSTRAINT network_location_fk FOREIGN KEY (location_id) REFERENCES dbip_staging.location (id) NOT VALID`,
 		`CREATE VIEW dbip_staging.lookup_v AS
     SELECT n.network, l.*

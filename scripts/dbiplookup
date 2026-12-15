@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# dbiplookup - look up IPs through the local dbip-api service.
+#
+#   dbiplookup 1.1.1.1                   # full JSON (API-style fields, network, raw record)
+#   dbiplookup 1.1.1.1 8.8.8.8           # one object per IP
+#   dbiplookup -s 1.1.1.1                # one-line summary
+#   dbiplookup -t 1.1.1.1 8.8.8.8        # markdown table, one row per IP
+#   some-cmd | dbiplookup -s -           # pull IPs out of text on stdin
+#
+# Called as dbiptable or dbip (symlinks to this script), it defaults to -t or -s.
+#
+# dbip-api needs no API key; it is meant for private networks and private use
+# only. DB-IP data is licensed for use by the purchaser only.
+set -euo pipefail
+
+# ---- Settings: customize before use ---------------------------------------
+# Base URL of your dbip-api service (see deploy/install-api.sh), e.g.
+# http://127.0.0.1:13000 on the same host, or http://ipdb.example.lan:13000.
+# An environment variable of the same name overrides this.
+DBIP_API_URL="${DBIP_API_URL:-}"
+# ---------------------------------------------------------------------------
+
+[[ -n $DBIP_API_URL ]] || {
+  echo "dbiplookup: set DBIP_API_URL at the top of $(readlink -f "$0") (or in the environment)" >&2; exit 2; }
+api=${DBIP_API_URL%/}
+
+mode=json
+case $(basename "$0") in dbiptable) mode=table ;; dbip) mode=summary ;; esac
+while getopts "sth" opt; do
+  case $opt in
+    s) mode=summary ;;
+    t) mode=table ;;
+    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+if [[ $# -eq 0 || "$1" == "-" ]]; then
+  mapfile -t ips < <(grep -Eo '[0-9a-fA-F:.]+' | grep -E '[.:]')
+else
+  ips=("$@")
+fi
+[[ ${#ips[@]} -gt 0 ]] || { echo "usage: dbiplookup [-s|-t] IP... (or - for stdin)" >&2; exit 2; }
+
+# One batch request for all IPs; the answer is an array in the same order.
+out=$(printf '%s\n' "${ips[@]}" | jq -R . | jq -sc . |
+      curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data-binary @- "$api/") ||
+  { echo "dbiplookup: request to $api failed${out:+: $out}" >&2; exit 1; }
+
+case $mode in
+  json)
+    jq '.[]' <<<"$out" ;;
+  summary)
+    jq -r '.[] | if .error then "\(.ipAddress) - \(.error)" else
+      "\(.ipAddress) - Location: \"\(.countryName // "-"), \(.stateProv // "-"), \(.district // "-"), \(.city // "-")\", asName: \(.asName // "-"), ISP: \(.isp // "-"), Organization: \(.organization // "-")" end' <<<"$out" ;;
+  table)
+    echo '| ipAddress | country | stateProv | district | city | asName | isp | organization | usageType |'
+    echo '| --------- | ------- | --------- | -------- | ---- | ------ | --- | ------------ | --------- |'
+    jq -r 'def c: (. // "-") | tostring | gsub("\\|"; "\\|");
+      .[] | if .error then "| \(.ipAddress | c) | \(.error) | | | | | | | |" else
+      "| " + ([.ipAddress, .countryName, .stateProv, .district, .city, .asName, .isp, .organization, .usageType]
+              | map(c) | join(" | ")) + " |" end' <<<"$out" ;;
+esac
+
+# Exit 1 if any IP was invalid or not found.
+jq -e 'all(.error == null)' <<<"$out" >/dev/null
