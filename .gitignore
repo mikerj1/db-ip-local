@@ -1,0 +1,4 @@
+.env
+/data/
+/dbip-refresh
+.claude/settings.local.json
