@@ -99,3 +99,5 @@ After a refresh the service serves the new release right away; it needs no resta
 `scripts/dbiplookup` (full JSON), `scripts/dbip` (one-line summary) and `scripts/dbiptable` (markdown table)
 call the API. They take IPs as arguments or, with `-`, pull them out of text on stdin. Before use, set
 `DBIP_API_URL` in the settings block at the top of `scripts/dbiplookup` (or in the environment).
+[`scripts/README.md`](scripts/README.md) covers installing them, and has equivalent shell functions to paste
+into `~/.bashrc` or `~/.zshrc` instead.
