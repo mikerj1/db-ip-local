@@ -18,7 +18,8 @@ You can use either the scripts in this folder or the shell functions below. They
 
 ## Option 1: scripts
 
-1. Set `DBIP_API_URL` in the settings block at the top of `dbiplookup`, or export it in your shell profile.
+1. Set `DBIP_API_URL` to your running dbip-api server, in the settings block at the top of `dbiplookup` or
+   exported in your shell profile. Until it is set the scripts print a message and do nothing.
 2. Put them on your `PATH`:
 
    ```bash
@@ -30,12 +31,14 @@ You can use either the scripts in this folder or the shell functions below. They
 ## Option 2: shell functions
 
 Paste this into `~/.bashrc` or `~/.zshrc` (it is plain POSIX shell, so other shells work too), set
-`DBIP_API_URL`, and open a new shell. Functions take precedence over scripts of the same name.
+`DBIP_API_URL` on its first line to your running dbip-api server, and open a new shell. Until it is set
+the functions print a message and do nothing. Functions take precedence over scripts of the same name.
 
 ```sh
 # ---- dbip-api lookup functions ----------------------------------------------
-# Customize before use: the base URL of your dbip-api service.
-DBIP_API_URL="http://127.0.0.1:13000"
+# Customize before use: the base URL of your running dbip-api service, e.g.
+# http://127.0.0.1:13000 on the same host or http://<server>:13000 elsewhere.
+DBIP_API_URL=""
 
 # POST the IPs given as arguments (or found in stdin, with -) as one batch,
 # then format the JSON array the API returns with the jq program in $1.
@@ -49,6 +52,10 @@ _dbip_run() {
 }
 
 _dbip_batch() {
+  if [ -z "$DBIP_API_URL" ]; then
+    echo "${_dbip_cmd:-dbip}: set DBIP_API_URL to your dbip-api server, e.g. http://127.0.0.1:13000" >&2
+    return 2
+  fi
   if [ "$#" -eq 0 ]; then
     echo "usage: ${_dbip_cmd:-dbip} IP... (or - to read IPs from stdin)" >&2
     return 2
@@ -75,7 +82,8 @@ dbip() {
 
 # Markdown table, one row per IP.
 dbiptable() {
-  [ "$#" -gt 0 ] || { _dbip_cmd=dbiptable _dbip_batch; return; }
+  # Usage and unset-URL errors before the header.
+  [ -n "$DBIP_API_URL" ] && [ "$#" -gt 0 ] || { _dbip_cmd=dbiptable _dbip_batch "$@"; return; }
   echo '| ipAddress | country | stateProv | district | city | asName | isp | organization | usageType |'
   echo '| --------- | ------- | --------- | -------- | ---- | ------ | --- | ------------ | --------- |'
   _dbip_cmd=dbiptable _dbip_run 'def c: (. // "-") | tostring | gsub("\\|"; "\\|");
@@ -100,7 +108,8 @@ $ dbiptable 1.1.1.1 8.8.8.8
 
 - With no arguments the functions print usage instead of reading stdin, so they never sit waiting on
   the terminal. Use `-` to read stdin.
-- Exit status: 1 if any IP is invalid or not found and 2 for a usage error, as with the scripts. If
+- Exit status: 1 if any IP is invalid or not found and 2 for a usage error or unset `DBIP_API_URL`, as with
+  the scripts. If
   the request itself fails, the functions return curl's status (7 when the API can't be reached, 22 for
   an HTTP error such as a too-large batch), where the scripts return 1.
 - The functions use a few global helper variables, all prefixed `_dbip_`.

@@ -3,6 +3,13 @@
 Refreshes a local PostgreSQL copy of the DB-IP **IP to Location + ISP** database
 (MMDB edition) when you run it. It needs a paid db-ip.com subscription that includes that database.
 
+The repo has three parts:
+
+- **`dbip-refresh`**: downloads the database and loads it into PostgreSQL (the sections below).
+- **[`dbip-api`](#lookup-api-dbip-api)**: a small HTTP service that answers lookups from the loaded copy.
+- **[Command-line clients](#command-line-clients)**: `dbiplookup`, `dbip` and `dbiptable`, as scripts or shell
+  functions, which query a running `dbip-api`.
+
 ```bash
 cp .env.example .env      # then fill it in
 go build -o dbip-refresh .
@@ -96,8 +103,29 @@ apply changed settings.
 
 After a refresh the service serves the new release right away; it needs no restart.
 
-`scripts/dbiplookup` (full JSON), `scripts/dbip` (one-line summary) and `scripts/dbiptable` (markdown table)
-call the API. They take IPs as arguments or, with `-`, pull them out of text on stdin. Before use, set
-`DBIP_API_URL` in the settings block at the top of `scripts/dbiplookup` (or in the environment).
-[`scripts/README.md`](scripts/README.md) covers installing them, and has equivalent shell functions to paste
-into `~/.bashrc` or `~/.zshrc` instead.
+## Command-line clients
+
+Three commands query a running `dbip-api` from the shell. Each sends all its IPs in one batch request, and
+with `-` pulls IPs out of text on stdin (`grep ... access.log | dbip -`). They need `curl` and `jq`.
+
+| command | output |
+|---|---|
+| `dbiplookup IP...` | full JSON object per IP |
+| `dbip IP...` | one-line summary per IP |
+| `dbiptable IP...` | markdown table, one row per IP |
+
+They come in two forms with the same output:
+
+- **Scripts** in [`scripts/`](scripts/): link them into your `PATH`.
+- **Shell functions**: paste the block from [`scripts/README.md`](scripts/README.md#option-2-shell-functions)
+  into `~/.bashrc` or `~/.zshrc`.
+
+> **You must point them at your own API server before they work.** Set `DBIP_API_URL` to the base URL of a
+> running `dbip-api`, e.g. `http://127.0.0.1:13000` on the same host or `http://<server>:13000` from
+> elsewhere on your network. For the scripts, set it in the settings block at the top of
+> `scripts/dbiplookup` or export it in your shell profile; for the functions, edit the line at the top of the
+> pasted block. Both stop with a message until it is set. Nothing in this repo points at a live
+> server.
+
+[`scripts/README.md`](scripts/README.md) has the full setup steps, the function code, exit codes and
+differences between the two forms.
