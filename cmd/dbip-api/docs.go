@@ -1,7 +1,7 @@
 package main
 
 // Self-documentation: GET / (JSON, or HTML for browsers) and GET /openapi.json.
-// The field list below drives both, so keep it in step with objectSQL.
+// The field list below drives both, so keep it in step with record (lookup.go).
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const apiVersion = "1.0.0"
+const apiVersion = "2.0.0"
 
 const notice = "No API key or other authentication: anyone who can reach this port can query it. " +
 	"For private networks and private use only; do not expose it to the internet. " +
@@ -21,37 +21,46 @@ const notice = "No API key or other authentication: anyone who can reach this po
 type field struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
-	Nullable    bool   `json:"nullable"`
+	Full        bool   `json:"onlyWithFull"`
 	Description string `json:"description"`
 }
 
+// fields lists the lookup response: first the api.db-ip.com/v2 fields this
+// database has, in that API's order, then the extras that ?full adds.
+// Every field except ipAddress is left out when the database has no value.
 var fields = []field{
 	{"ipAddress", "string", false, "The IP looked up, in canonical form (IPv4-mapped IPv6 is shown as IPv4)."},
-	{"network", "string", false, "The matching network in CIDR notation."},
-	{"continentCode", "string", true, "Two-letter continent code, e.g. NA."},
-	{"continentName", "string", true, "Continent name in English."},
-	{"countryCode", "string", true, "ISO 3166-1 alpha-2 country code."},
-	{"countryName", "string", true, "Country name in English."},
-	{"isEuMember", "boolean", true, "Whether the country is in the European Union."},
-	{"stateProvCode", "string", true, "State or province code, e.g. OH."},
-	{"stateProv", "string", true, "State or province name."},
-	{"district", "string", true, "District or county."},
-	{"city", "string", true, "City name."},
-	{"geonameId", "integer", true, "GeoNames ID of the city."},
-	{"zipCode", "string", true, "Postal code."},
-	{"gmtOffset", "number", true, "Current UTC offset in hours for timeZone (follows daylight saving time)."},
-	{"timeZone", "string", true, "IANA time zone, e.g. America/New_York."},
-	{"latitude", "number", true, "Latitude."},
-	{"longitude", "number", true, "Longitude."},
-	{"weatherCode", "string", true, "Weather station code."},
-	{"asNumber", "integer", true, "Autonomous system number."},
-	{"asName", "string", true, "AS organization name. Not the AS handle the db-ip.com web API returns: this database has no handles."},
-	{"isp", "string", true, "Internet service provider."},
-	{"organization", "string", true, "Organization the network is assigned to."},
-	{"connectionType", "string", true, "Connection type, e.g. Corporate, Cable/DSL, Cellular."},
-	{"usageType", "string", true, "Usage type, e.g. business, hosting, residential."},
-	{"isAnycast", "boolean", true, "Whether the network is anycast."},
-	{"raw", "object", false, "The full DB-IP MMDB record (English names only), for fields not flattened above."},
+	{"continentCode", "string", false, "Two-letter continent code: AF, AN, AS, EU, NA, OC, SA."},
+	{"continentName", "string", false, "Continent name in English."},
+	{"countryCode", "string", false, "ISO 3166-1 alpha-2 country code."},
+	{"countryName", "string", false, "Country name in English."},
+	{"isEuMember", "boolean", false, "Whether the country is in the European Union."},
+	{"stateProvCode", "string", false, "State or province ISO 3166-2 code, e.g. OH."},
+	{"stateProv", "string", false, "State or province name."},
+	{"district", "string", false, "District or county name."},
+	{"city", "string", false, "City name."},
+	{"geonameId", "integer", false, "GeoNames ID of the city."},
+	{"zipCode", "string", false, "Zip (postal) code."},
+	{"gmtOffset", "number", false, "Current UTC offset in hours for timeZone (follows daylight saving time)."},
+	{"timeZone", "string", false, "IANA time zone, e.g. America/New_York."},
+	{"latitude", "number", false, "Decimal latitude."},
+	{"longitude", "number", false, "Decimal longitude."},
+	{"weatherCode", "string", false, "Nearest weather station code."},
+	{"asNumber", "integer", false, "Autonomous system number."},
+	{"asName", "string", false, "AS organization name. Differs from the web API, which gives the AS handle (e.g. TWC-10796-MIDWEST): this database has no handles."},
+	{"isp", "string", false, "Internet service provider name."},
+	{"organization", "string", false, "Organization name."},
+	{"usageType", "string", false, "hosting, corporate or consumer, as in the web API. Mapped from the database's user type: business is corporate, residential and cellular are consumer."},
+	{"isAnycast", "boolean", false, "Whether this is an anycast address."},
+	{"network", "string", true, "The matching network in CIDR notation."},
+	{"connectionType", "string", true, "Connection type from the database: Corporate, Cable/DSL, Cellular or Dialup."},
+	{"userType", "string", true, "User type from the database, before mapping to usageType: business, hosting, residential or cellular."},
+	{"continentGeonameId", "integer", true, "GeoNames ID of the continent."},
+	{"countryGeonameId", "integer", true, "GeoNames ID of the country."},
+	{"stateProvGeonameId", "integer", true, "GeoNames ID of the state or province."},
+	{"districtGeonameId", "integer", true, "GeoNames ID of the district."},
+	{"districtCode", "string", true, "District code, where the database has one (about a fifth of records)."},
+	{"raw", "object", true, "The full DB-IP MMDB record (English names only). Everything in it is also in the fields above."},
 }
 
 type endpoint struct {
@@ -66,8 +75,8 @@ func endpoints(base string) []endpoint {
 	return []endpoint{
 		{"GET", "/{ip}", "Look up one IPv4 or IPv6 address.",
 			"curl -s " + base + "/1.1.1.1",
-			map[string]string{"200": "a lookup object", "400": "invalid IP address", "404": "no network matches (e.g. private addresses)", "503": "database unavailable"}},
-		{"POST", "/", "Look up many addresses in one request. The body is a JSON array of IP strings: at most 10000 IPs, and at most 1 MiB (1048576 bytes) of body. The answer is an array in the same order; entries for invalid or unknown IPs are error objects.",
+			map[string]string{"200": "a lookup object (add ?full for extra fields)", "400": "invalid IP address", "404": "no network matches (e.g. private addresses)", "503": "database unavailable"}},
+		{"POST", "/", "Look up many addresses in one request. The body is a JSON array of IP strings: at most 10000 IPs, and at most 1 MiB (1048576 bytes) of body. The answer is an array in the same order; entries for invalid or unknown IPs are error objects. ?full works here too.",
 			"curl -s -X POST " + base + "/ -H 'Content-Type: application/json' -d '[\"1.1.1.1\",\"8.8.8.8\"]'",
 			map[string]string{"200": "array of lookup or error objects", "400": "body is not a JSON array of strings", "413": "more than 10000 IPs, or body over 1 MiB", "503": "database unavailable"}},
 		{"GET", "/healthz", "Loaded data release and a test lookup.",
@@ -125,30 +134,35 @@ type help struct {
 	Base        string            `json:"-"`
 }
 
-const exampleResponse = `{"ipAddress":"1.1.1.1","network":"1.1.1.0/24","continentCode":"OC","continentName":"Oceania",
-"countryCode":"AU","countryName":"Australia","isEuMember":false,"stateProvCode":"NSW","stateProv":"New South Wales",
-"district":null,"city":"Sydney","geonameId":2147714,"zipCode":"1001","gmtOffset":11,"timeZone":"Australia/Sydney",
-"latitude":-33.8688,"longitude":151.209,"weatherCode":"ASXX0112","asNumber":13335,"asName":"Cloudflare, Inc.",
-"isp":"Cloudflare, Inc.","organization":null,"connectionType":"Corporate","usageType":"hosting","isAnycast":true,
-"raw":{"...":"full MMDB record"}}`
+const exampleResponse = `{"ipAddress":"1.1.1.1","continentCode":"OC","continentName":"Oceania","countryCode":"AU",
+"countryName":"Australia","isEuMember":false,"stateProvCode":"NSW","stateProv":"New South Wales","city":"Sydney",
+"geonameId":2147714,"zipCode":"1001","gmtOffset":11,"timeZone":"Australia/Sydney","latitude":-33.8688,
+"longitude":151.209,"weatherCode":"ASXX0112","asNumber":13335,"asName":"Cloudflare, Inc.","isp":"Cloudflare, Inc.",
+"usageType":"hosting","isAnycast":true}`
 
 func (s *server) help(w http.ResponseWriter, r *http.Request) {
 	base := baseURL(r)
 	h := help{
 		Name:        "dbip-api",
 		Version:     apiVersion,
-		Description: "IP geolocation and ISP lookups from a local copy of the DB-IP IP to Location + ISP database. Field names follow the db-ip.com v2 web API.",
+		Description: "IP geolocation and ISP lookups from a local copy of the DB-IP IP to Location + ISP database. Responses follow the api.db-ip.com/v2 format for the fields this database has: same names, same order, and fields with no value are left out.",
 		Notice:      notice,
 		Data:        s.currentRelease(r.Context()),
 		Endpoints:   endpoints(base),
-		Options:     map[string]string{"pretty": "Add ?pretty to any request for indented JSON, e.g. " + base + "/1.1.1.1?pretty"},
-		Errors:      map[string]string{"shape": `{"ipAddress": "<input>", "error": "<message>"}`, "messages": `"invalid IP address", "not found", "lookup failed"`},
-		Fields:      fields,
-		Example:     json.RawMessage(exampleResponse),
-		Clients:     map[string]string{"dbiplookup / dbip / dbiptable": "shell clients in the repo's scripts/ folder (full JSON, one-line summary, markdown table)"},
-		OpenAPI:     base + "/openapi.json",
-		Base:        base,
-		Missing:     []string{"AS handle", "currencyCode", "currencyName", "phonePrefix", "languages", "isCrawler", "isProxy", "threatLevel"},
+		Options: map[string]string{
+			"pretty": "Add ?pretty to any request for indented JSON, e.g. " + base + "/1.1.1.1?pretty",
+			"full":   "Add ?full to a lookup (GET or POST) for the extra fields marked below, after the standard ones, e.g. " + base + "/1.1.1.1?full",
+		},
+		Errors: map[string]string{
+			"shape": `{"ipAddress": "<input>", "errorCode": "<code>", "error": "<message>"}; ipAddress is absent on whole-request errors`,
+			"codes": "INVALID_ADDRESS (400), NOT_FOUND (404, e.g. private addresses), UNAVAILABLE (503), TOO_MANY_ADDRESSES (413), REQUEST_TOO_LARGE (413), INVALID_REQUEST (400). INVALID_ADDRESS, UNAVAILABLE and TOO_MANY_ADDRESSES are also web API codes.",
+		},
+		Fields:  fields,
+		Example: json.RawMessage(exampleResponse),
+		Clients: map[string]string{"dbiplookup / dbip / dbiptable": "shell clients in the repo's scripts/ folder (full JSON, one-line summary, markdown table)"},
+		OpenAPI: base + "/openapi.json",
+		Base:    base,
+		Missing: []string{"currencyCode", "currencyName", "phonePrefix", "languages", "linkType", "isCrawler", "crawlerName", "isProxy", "proxyType", "threatLevel", "threatDetails", "the AS handle in asName"},
 	}
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -179,11 +193,12 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}th,td{border-bot
 <h2>Endpoints</h2>
 {{range .Endpoints}}<h3><code>{{.Method}} {{.Path}}</code></h3><p>{{.Description}}</p><pre>{{.Example}}</pre>
 <table><tr><th>Status</th><th>Meaning</th></tr>{{range $k, $v := .Responses}}<tr><td>{{$k}}</td><td>{{$v}}</td></tr>{{end}}</table>{{end}}
-<h2>Options</h2><p>{{.Options.pretty}}</p>
-<h2>Errors</h2><p>Errors are JSON: <code>{{.Errors.shape}}</code>. Messages: {{.Errors.messages}}.</p>
+<h2>Options</h2><p>{{.Options.pretty}}</p><p>{{.Options.full}}</p>
+<h2>Errors</h2><p>Errors are JSON: <code>{{.Errors.shape}}</code>.</p><p>Codes: {{.Errors.codes}}</p>
 <h2>Response fields</h2>
+<p>Fields with no value are left out, as in the web API. Fields marked <em>?full</em> are sent only with that option.</p>
 <table><tr><th>Field</th><th>Type</th><th>Description</th></tr>
-{{range .Fields}}<tr><td><code>{{.Name}}</code></td><td>{{.Type}}{{if .Nullable}} or null{{end}}</td><td>{{.Description}}</td></tr>{{end}}</table>
+{{range .Fields}}<tr><td><code>{{.Name}}</code>{{if .Full}} <em>?full</em>{{end}}</td><td>{{.Type}}</td><td>{{.Description}}</td></tr>{{end}}</table>
 <p>Not in this database (present in the db-ip.com web API): {{range $i, $m := .Missing}}{{if $i}}, {{end}}{{$m}}{{end}}.</p>
 <h2>Example response</h2><pre>{{printf "%s" .Example}}</pre>
 <h2>Machine-readable</h2><p>OpenAPI 3.1: <a href="{{.OpenAPI}}">{{.OpenAPI}}</a>. JSON version of this page: <code>curl -s {{.Base}}/</code></p>
@@ -193,15 +208,13 @@ func (s *server) openapi(w http.ResponseWriter, r *http.Request) {
 	props := map[string]any{}
 	required := []string{}
 	for _, f := range fields {
-		var t any = f.Type
-		if f.Nullable {
-			t = []string{f.Type, "null"}
+		d := f.Description
+		if f.Full {
+			d = "Only with ?full. " + d
 		}
-		props[f.Name] = map[string]any{"type": t, "description": f.Description}
-		if !f.Nullable {
-			required = append(required, f.Name)
-		}
+		props[f.Name] = map[string]any{"type": f.Type, "description": d}
 	}
+	required = append(required, "ipAddress") // the rest are left out when unknown
 	ref := func(n string) map[string]any { return map[string]any{"$ref": "#/components/schemas/" + n} }
 	jsonContent := func(schema any) map[string]any {
 		return map[string]any{"content": map[string]any{"application/json": map[string]any{"schema": schema}}}
@@ -212,6 +225,8 @@ func (s *server) openapi(w http.ResponseWriter, r *http.Request) {
 		return m
 	}
 	errResp := func(desc string) map[string]any { return resp(desc, ref("Error")) }
+	full := map[string]any{"name": "full", "in": "query", "required": false, "allowEmptyValue": true,
+		"description": "Add the extra fields (network, connectionType, userType, GeoNames IDs, districtCode, raw).", "schema": map[string]any{"type": "boolean"}}
 	pretty := map[string]any{"name": "pretty", "in": "query", "required": false, "allowEmptyValue": true,
 		"description": "Indent the JSON response.", "schema": map[string]any{"type": "boolean"}}
 
@@ -233,6 +248,7 @@ func (s *server) openapi(w http.ResponseWriter, r *http.Request) {
 					map[string]any{"name": "ip", "in": "path", "required": true, "description": "IPv4 or IPv6 address",
 						"schema": map[string]any{"type": "string"}, "example": "1.1.1.1"},
 					pretty,
+					full,
 				},
 				"responses": map[string]any{
 					"200": resp("Lookup result", ref("Lookup")),
@@ -251,14 +267,14 @@ func (s *server) openapi(w http.ResponseWriter, r *http.Request) {
 					"operationId": "batchLookup",
 					"summary":     "Look up many IP addresses",
 					"description": "At most 10000 IPs and 1 MiB (1048576 bytes) of request body. Results come back in input order.",
-					"parameters":  []any{pretty},
+					"parameters":  []any{pretty, full},
 					"requestBody": map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{
 						"schema":  map[string]any{"type": "array", "maxItems": maxBatch, "items": map[string]any{"type": "string"}},
 						"example": []string{"1.1.1.1", "8.8.8.8"},
 					}}},
 					"responses": map[string]any{
 						"200": resp("One entry per input IP, in the same order", map[string]any{
-							"type": "array", "items": map[string]any{"oneOf": []any{ref("Lookup"), ref("Error")}}}),
+							"type": "array", "items": map[string]any{"anyOf": []any{ref("Lookup"), ref("Error")}}}),
 						"400": resp("Body is not a JSON array of strings", ref("BatchError")),
 						"413": resp("More than 10000 IPs, or request body over 1 MiB (1048576 bytes)", ref("BatchError")),
 						"503": resp("Database unavailable", ref("BatchError")),
@@ -279,12 +295,14 @@ func (s *server) openapi(w http.ResponseWriter, r *http.Request) {
 		},
 		"components": map[string]any{"schemas": map[string]any{
 			"Lookup": map[string]any{"type": "object", "properties": props, "required": required},
-			"Error": map[string]any{"type": "object", "required": []string{"ipAddress", "error"}, "properties": map[string]any{
+			"Error": map[string]any{"type": "object", "required": []string{"ipAddress", "errorCode", "error"}, "properties": map[string]any{
 				"ipAddress": map[string]any{"type": "string", "description": "The input as given"},
-				"error":     map[string]any{"type": "string", "enum": []string{"invalid IP address", "not found", "lookup failed"}},
+				"errorCode": map[string]any{"type": "string", "enum": []string{"INVALID_ADDRESS", "NOT_FOUND", "UNAVAILABLE"}},
+				"error":     map[string]any{"type": "string", "description": "Human-readable message"},
 			}},
-			"BatchError": map[string]any{"type": "object", "required": []string{"error"}, "properties": map[string]any{
-				"error": map[string]any{"type": "string"},
+			"BatchError": map[string]any{"type": "object", "required": []string{"errorCode", "error"}, "properties": map[string]any{
+				"errorCode": map[string]any{"type": "string", "enum": []string{"INVALID_REQUEST", "TOO_MANY_ADDRESSES", "REQUEST_TOO_LARGE", "UNAVAILABLE"}},
+				"error":     map[string]any{"type": "string"},
 			}},
 			"Health": map[string]any{"type": "object", "properties": map[string]any{
 				"status":     map[string]any{"type": "string", "enum": []string{"ok", "error"}},

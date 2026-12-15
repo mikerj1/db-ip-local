@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # dbiplookup - look up IPs through the local dbip-api service.
 #
-#   dbiplookup 1.1.1.1                   # full JSON (API-style fields, network, raw record)
+#   dbiplookup 1.1.1.1                   # JSON object in the api.db-ip.com/v2 format
 #   dbiplookup 1.1.1.1 8.8.8.8           # one object per IP
+#   dbiplookup -f 1.1.1.1                # also network, connectionType, userType,
+#                                          GeoNames IDs, districtCode and raw
 #   dbiplookup -s 1.1.1.1                # one-line summary
 #   dbiplookup -t 1.1.1.1 8.8.8.8        # markdown table, one row per IP
 #   some-cmd | dbiplookup -s -           # pull IPs out of text on stdin
@@ -25,12 +27,14 @@ DBIP_API_URL="${DBIP_API_URL:-}"
 api=${DBIP_API_URL%/}
 
 mode=json
+query=
 case $(basename "$0") in dbiptable) mode=table ;; dbip) mode=summary ;; esac
-while getopts "sth" opt; do
+while getopts "fsth" opt; do
   case $opt in
+    f) query='?full' ;;
     s) mode=summary ;;
     t) mode=table ;;
-    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -40,11 +44,11 @@ if [[ $# -eq 0 || "$1" == "-" ]]; then
 else
   ips=("$@")
 fi
-[[ ${#ips[@]} -gt 0 ]] || { echo "usage: dbiplookup [-s|-t] IP... (or - for stdin)" >&2; exit 2; }
+[[ ${#ips[@]} -gt 0 ]] || { echo "usage: dbiplookup [-f] [-s|-t] IP... (or - for stdin)" >&2; exit 2; }
 
 # One batch request for all IPs; the answer is an array in the same order.
 out=$(printf '%s\n' "${ips[@]}" | jq -R . | jq -sc . |
-      curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data-binary @- "$api/") ||
+      curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data-binary @- "$api/$query") ||
   { echo "dbiplookup: request to $api failed${out:+: $out}" >&2; exit 1; }
 
 case $mode in

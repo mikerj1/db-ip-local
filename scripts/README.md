@@ -4,7 +4,7 @@ Three ways to query a [dbip-api](../README.md#lookup-api-dbip-api) service from 
 
 | command | output |
 |---|---|
-| `dbiplookup IP...` | full JSON object per IP (API-style fields, `network`, `raw` record) |
+| `dbiplookup [-f] IP...` | JSON object per IP, in the api.db-ip.com/v2 format. `-f` adds the extra fields (`network`, `connectionType`, `userType`, GeoNames IDs, `districtCode`, `raw`) |
 | `dbip IP...` | one-line summary per IP |
 | `dbiptable IP...` | markdown table, one row per IP |
 
@@ -66,12 +66,15 @@ _dbip_batch() {
     printf '%s\n' "$@"
   fi | jq -R . | jq -sc . |
     curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' \
-      --data-binary @- "${DBIP_API_URL%/}/"
+      --data-binary @- "${DBIP_API_URL%/}/${_dbip_query:-}"
 }
 
-# Full JSON, one object per IP.
+# JSON, one object per IP; -f adds the extra fields.
 dbiplookup() {
+  _dbip_query=
+  if [ "${1:-}" = "-f" ]; then _dbip_query='?full'; shift; fi
   _dbip_cmd=dbiplookup _dbip_run '.[]' "$@"
+  set -- $?; _dbip_query=; return "$1"
 }
 
 # One-line summary per IP.

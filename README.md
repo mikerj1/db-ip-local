@@ -80,14 +80,27 @@ reader role, so scripts that call it need no database login.
 
 | request | answer |
 |---|---|
-| `GET /{ip}` | one object: the api.db-ip.com/v2-style fields, plus `network`, `connectionType` and the full `raw` MMDB record. `404` if no network matches, `400` if the IP is invalid |
-| `POST /` with a JSON array of IPs (up to 10,000) | an array in the same order. Entries for bad or unknown IPs carry an `error` field |
+| `GET /{ip}` | one object in the api.db-ip.com/v2 format (see below). `404` if no network matches, `400` if the IP is invalid |
+| `POST /` with a JSON array of IPs (up to 10,000) | an array in the same order. Entries for bad or unknown IPs are error objects |
 | `GET /healthz` | the loaded release and a test lookup |
 | `GET /` | usage help: endpoints with ready-to-run `curl` examples, every response field, errors, limits and the private-use notice. JSON, or an HTML page when opened in a browser |
 | `GET /openapi.json` | OpenAPI 3.1 description, for Swagger UI, Postman and similar tools |
 
-Add `?pretty` to any request for indented JSON. The database has no AS handle, currency, language or threat
-fields, so `asName` is the AS organization name.
+Lookups follow the format of the api.db-ip.com/v2 web API for every field this database has: the same names,
+in the same order, with fields that have no value left out. Errors carry the same `errorCode` and `error`
+properties, plus the `ipAddress` they are about. Differences from the web API:
+
+- **Not available:** `currencyCode`, `currencyName`, `phonePrefix`, `languages`, `linkType`, `isCrawler`,
+  `crawlerName`, `isProxy`, `proxyType`, `threatLevel` and `threatDetails`. They are not in the Location + ISP
+  database.
+- **`asName`** is the AS organization name (e.g. `Charter Communications LLC`), not the AS handle the web API
+  gives (`TWC-10796-MIDWEST`).
+- **`usageType`** is mapped from the database's user type: `business` → `corporate`, `hosting` → `hosting`,
+  `residential` and `cellular` → `consumer`.
+
+Add `?pretty` to any request for indented JSON. Add `?full` to a lookup (GET or POST) for extra fields after
+the standard ones: `network`, `connectionType`, `userType` (before mapping), the GeoNames IDs of the continent,
+country, state and district, `districtCode`, and the full `raw` MMDB record.
 
 To install it, set `DBIP_READER_PW` (and optionally `DBIP_API_LISTEN`) in `.env`, then run:
 
@@ -110,7 +123,7 @@ with `-` pulls IPs out of text on stdin (`grep ... access.log | dbip -`). They n
 
 | command | output |
 |---|---|
-| `dbiplookup IP...` | full JSON object per IP |
+| `dbiplookup [-f] IP...` | JSON object per IP, in the api.db-ip.com/v2 format (`-f` adds the extra fields) |
 | `dbip IP...` | one-line summary per IP |
 | `dbiptable IP...` | markdown table, one row per IP |
 

@@ -1,12 +1,13 @@
 // dbip-api serves lookups from the local DB-IP copy (schema dbip) over HTTP.
 //
-//	GET  /{ip}        one lookup: API-style fields, network, and the raw MMDB record
+//	GET  /{ip}        one lookup, shaped like the api.db-ip.com/v2 response
 //	POST /            batch: body is a JSON array of IP strings; answer is an array in the same order
 //	GET  /healthz     loaded release and a test lookup
 //	GET  /            usage help (JSON, or HTML for browsers)
 //	GET  /openapi.json  OpenAPI 3.1 description
 //
-// Add ?pretty to any request for indented JSON.
+// Add ?pretty to any request for indented JSON, and ?full to a lookup for extra
+// fields (network, connection and user type, GeoNames IDs, the raw MMDB record).
 //
 // No API key or other authentication: anyone who can reach the port can query it.
 // Run it only on a private network, for private use. Do not expose it to the
@@ -31,9 +32,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // zone data for names the system lacks
@@ -46,78 +45,6 @@ const (
 	maxBatch     = 10000   // IPs per POST
 	maxBodyBytes = 1 << 20 // POST body size (1 MiB): ample for 10000 IPv6 addresses
 )
-
-// objectSQL builds the response object for one IP; %[1]s is the IP expression.
-// Field names and order follow api.db-ip.com/v2. Fields that the Location+ISP
-// database does not have (currency, languages, threat data, AS handle) are absent;
-// asName is the AS organization name.
-const objectSQL = `json_build_object(
-  'ipAddress',      %[1]s,
-  'network',        l.network,
-  'continentCode',  l.continent_code,
-  'continentName',  l.continent_name,
-  'countryCode',    l.country_code,
-  'countryName',    l.country_name,
-  'isEuMember',     l.is_in_european_union,
-  'stateProvCode',  l.stateprov_code,
-  'stateProv',      l.stateprov,
-  'district',       l.district,
-  'city',           l.city,
-  'geonameId',      l.city_geoname_id,
-  'zipCode',        l.postal_code,
-  'gmtOffset',      NULL::float8, -- filled in by fillOffset
-  'timeZone',       l.time_zone,
-  'latitude',       l.latitude,
-  'longitude',      l.longitude,
-  'weatherCode',    l.weather_code,
-  'asNumber',       l.asn,
-  'asName',         l.as_organization,
-  'isp',            l.isp,
-  'organization',   l.organization,
-  'connectionType', l.connection_type,
-  'usageType',      l.user_type,
-  'isAnycast',      l.is_anycast,
-  'raw',            l.raw)`
-
-var (
-	singleSQL = fmt.Sprintf(`SELECT %s::text, l.time_zone FROM (SELECT $1::text AS ip) q, dbip.lookup(q.ip::inet) l`, fmt.Sprintf(objectSQL, "q.ip"))
-	batchSQL  = fmt.Sprintf(`SELECT x.obj, x.time_zone
-FROM unnest($1::text[]) WITH ORDINALITY q(ip, n)
-LEFT JOIN LATERAL (SELECT %s::text AS obj, l.time_zone FROM dbip.lookup(q.ip::inet) l) x ON true
-ORDER BY q.n`, fmt.Sprintf(objectSQL, "q.ip"))
-)
-
-// gmtOffset is computed here, not in Postgres: Postgres uses the system's zone
-// files and fails the whole query on a name it doesn't know (Ubuntu ships old
-// names such as Europe/Kiev only in tzdata-legacy). Go falls back to its own
-// embedded copy (time/tzdata), and an unknown zone just leaves gmtOffset null.
-var (
-	tzCache      sync.Map // zone name -> *time.Location, or nil if unknown
-	offsetNull   = []byte(`"gmtOffset" : null`)
-	offsetPrefix = []byte(`"gmtOffset" : `)
-)
-
-func fillOffset(obj []byte, tz *string) []byte {
-	if tz == nil || *tz == "" {
-		return obj
-	}
-	v, ok := tzCache.Load(*tz)
-	if !ok {
-		loc, err := time.LoadLocation(*tz)
-		if err != nil {
-			log.Printf("unknown time zone %q: gmtOffset left null", *tz)
-			loc = nil
-		}
-		v, _ = tzCache.LoadOrStore(*tz, loc)
-	}
-	loc, _ := v.(*time.Location)
-	if loc == nil {
-		return obj
-	}
-	_, secs := time.Now().In(loc).Zone()
-	val := strconv.FormatFloat(float64(secs)/3600, 'f', -1, 64)
-	return bytes.Replace(obj, offsetNull, append(append([]byte{}, offsetPrefix...), val...), 1)
-}
 
 type server struct{ pool *pgxpool.Pool }
 
@@ -189,34 +116,26 @@ func parseIP(s string) (string, bool) {
 	return a.Unmap().String(), true
 }
 
-func errorJSON(ip, msg string) []byte {
-	b, _ := json.Marshal(struct {
-		IP    string `json:"ipAddress"`
-		Error string `json:"error"`
-	}{ip, msg})
-	return b
-}
-
 func (s *server) lookup(w http.ResponseWriter, r *http.Request) {
-	raw := r.PathValue("ip")
-	ip, ok := parseIP(raw)
+	in := r.PathValue("ip")
+	ip, ok := parseIP(in)
 	if !ok {
-		writeJSON(w, r, http.StatusBadRequest, errorJSON(raw, "invalid IP address"))
+		writeJSON(w, r, http.StatusBadRequest, errorJSON(in, errInvalidAddress, "invalid IP address"))
 		return
 	}
+	full := r.URL.Query().Has("full")
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	var out string
-	var tz *string
-	err := s.pool.QueryRow(ctx, singleSQL, ip).Scan(&out, &tz)
+	rec, found, err := scanRecord(s.pool.QueryRow(ctx, singleSQL, ip, full), ip, full)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeJSON(w, r, http.StatusNotFound, errorJSON(ip, "not found"))
+	case errors.Is(err, pgx.ErrNoRows) || (err == nil && !found):
+		writeJSON(w, r, http.StatusNotFound, errorJSON(ip, errNotFound, "not found"))
 	case err != nil:
 		log.Printf("lookup %s: %v", ip, err)
-		writeJSON(w, r, http.StatusServiceUnavailable, errorJSON(ip, "lookup failed"))
+		writeJSON(w, r, http.StatusServiceUnavailable, errorJSON(ip, errUnavailable, "lookup failed"))
 	default:
-		writeJSON(w, r, http.StatusOK, fillOffset([]byte(out), tz))
+		b, _ := json.Marshal(rec)
+		writeJSON(w, r, http.StatusOK, b)
 	}
 }
 
@@ -225,16 +144,17 @@ func (s *server) batch(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&in); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			writeJSON(w, r, http.StatusRequestEntityTooLarge, []byte(fmt.Sprintf(`{"error":"request body over %d bytes (1 MiB)"}`, maxBodyBytes)))
+			writeJSON(w, r, http.StatusRequestEntityTooLarge, errorJSON("", errTooLarge, fmt.Sprintf("request body over %d bytes (1 MiB)", maxBodyBytes)))
 			return
 		}
-		writeJSON(w, r, http.StatusBadRequest, []byte(`{"error":"body must be a JSON array of IP address strings"}`))
+		writeJSON(w, r, http.StatusBadRequest, errorJSON("", errBadRequest, "body must be a JSON array of IP address strings"))
 		return
 	}
 	if len(in) > maxBatch {
-		writeJSON(w, r, http.StatusRequestEntityTooLarge, []byte(fmt.Sprintf(`{"error":"at most %d IPs per request"}`, maxBatch)))
+		writeJSON(w, r, http.StatusRequestEntityTooLarge, errorJSON("", errTooMany, fmt.Sprintf("at most %d IPs per request", maxBatch)))
 		return
 	}
+	full := r.URL.Query().Has("full")
 
 	// Look up only the valid ones; fill invalid and not-found entries in afterwards.
 	results := make([][]byte, len(in))
@@ -245,34 +165,38 @@ func (s *server) batch(w http.ResponseWriter, r *http.Request) {
 			valid = append(valid, ip)
 			idx = append(idx, i)
 		} else {
-			results[i] = errorJSON(v, "invalid IP address")
+			results[i] = errorJSON(v, errInvalidAddress, "invalid IP address")
 		}
 	}
 	if len(valid) > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		rows, err := s.pool.Query(ctx, batchSQL, valid)
+		fail := func(err error, got int) {
+			log.Printf("batch: %v (%d of %d rows)", err, got, len(valid))
+			writeJSON(w, r, http.StatusServiceUnavailable, errorJSON("", errUnavailable, "lookup failed"))
+		}
+		rows, err := s.pool.Query(ctx, batchSQL, valid, full)
 		if err != nil {
-			log.Printf("batch: %v", err)
-			writeJSON(w, r, http.StatusServiceUnavailable, []byte(`{"error":"lookup failed"}`))
+			fail(err, 0)
 			return
 		}
 		j := 0
 		for rows.Next() {
-			var obj, tz *string
-			if err := rows.Scan(&obj, &tz); err != nil {
-				break
+			rec, found, err := scanRecord(rows, valid[j], full)
+			if err != nil {
+				rows.Close()
+				fail(err, j)
+				return
 			}
-			if obj == nil {
-				results[idx[j]] = errorJSON(valid[j], "not found")
+			if found {
+				results[idx[j]], _ = json.Marshal(rec)
 			} else {
-				results[idx[j]] = fillOffset([]byte(*obj), tz)
+				results[idx[j]] = errorJSON(valid[j], errNotFound, "not found")
 			}
 			j++
 		}
 		if err := rows.Err(); err != nil || j != len(valid) {
-			log.Printf("batch: %v (%d of %d rows)", err, j, len(valid))
-			writeJSON(w, r, http.StatusServiceUnavailable, []byte(`{"error":"lookup failed"}`))
+			fail(err, j)
 			return
 		}
 	}
